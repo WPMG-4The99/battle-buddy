@@ -111,7 +111,10 @@ def war_room_oneliner(name: str, place: str | None, patch: str | None) -> str:
 def remaining_seconds(due_at: str, now: datetime | None = None) -> int:
     """Whole seconds left until due. Floor at 0. Local display helper."""
     moment = now if now is not None else datetime.now(timezone.utc)
-    due = datetime.fromisoformat(due_at)
+    try:
+        due = datetime.fromisoformat(due_at)
+    except (TypeError, ValueError):
+        return 0
     if due.tzinfo is None:
         due = due.replace(tzinfo=timezone.utc)
     else:
@@ -207,7 +210,10 @@ def sources_count_line(game: str | None, count: int) -> str:
 
 
 def _local_stamp(iso: str) -> str:
-    parsed = datetime.fromisoformat(iso)
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "??:??:??"
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone().strftime("%H:%M:%S")
@@ -263,7 +269,15 @@ class BattleBuddyApp:
         self.root.configure(bg=_BG)
         self.databank = DatabankStore()
         self.catalog = KnowledgeCatalog()
-        self._game_name: str | None = self.catalog.last_game() or self.databank.sole_saved_game()
+        try:
+            last = self.catalog.last_game()
+        except Exception:
+            last = None
+        try:
+            saved = self.databank.sole_saved_game()
+        except Exception:
+            saved = None
+        self._game_name: str | None = last or saved
         self._fetching = False
         self._asking = False
         self._seed_started: set[str] = set()
@@ -1495,7 +1509,10 @@ class BattleBuddyApp:
                 except Exception:
                     return entry
             if ask is not None and node is ask:
-                return None
+                return ask
+            war = getattr(self, "war_room_out", None)
+            if war is not None and node is war:
+                return war
             if list_c is not None and (node is list_c or node is list_box):
                 return list_c
             if page_c is not None and node is page_c:
@@ -1589,9 +1606,54 @@ class BattleBuddyApp:
         if is_clear_all(line):
             self._clear_all()
             return
+        if api_key() and not getattr(self, "_reason_busy", False):
+            self._reason_busy = True
+            try:
+                self.status.config(text="Working.")
+            except Exception:
+                pass
+            threading.Thread(
+                target=self._reason_worker,
+                args=(line,),
+                daemon=True,
+                name="battlebuddy-reason",
+            ).start()
+            return
+        if getattr(self, "_reason_busy", False):
+            return
         decided = reason_utterance(
             line, store=self.databank, game=self._game_name
         )
+        self._apply_reasoned(line, decided)
+
+    def _reason_worker(self, line: str) -> None:
+        try:
+            decided: object = reason_utterance(
+                line, store=self.databank, game=self._game_name
+            )
+        except Exception as exc:
+            decided = exc
+        try:
+            self.root.after(0, lambda: self._lock_reasoned(line, decided))
+        except Exception:
+            self._reason_busy = False
+
+    def _lock_reasoned(self, line: str, decided: object) -> None:
+        self._reason_busy = False
+        if getattr(self, "_closing", False):
+            return
+        if isinstance(decided, Exception):
+            try:
+                from battlebuddy.session.log import report
+
+                report("reason", decided)
+            except Exception:
+                pass
+            self.status.config(text="Could not parse that. Typed path still works.")
+            return
+        self._apply_reasoned(line, decided)
+
+    def _apply_reasoned(self, line: str, decided: object) -> None:
         if decided.kind == "command":
             if is_clear_all(decided.line):
                 self._clear_all()
@@ -1674,8 +1736,11 @@ class BattleBuddyApp:
         threading.Thread(target=self._listen_worker, daemon=True).start()
 
     def _listen_worker(self) -> None:
-        heard = listen_once()
-        self.root.after(0, lambda h=heard: self._listen_done(h))
+        heard = listen_once(allow=lambda: bool(self._listening) and not getattr(self, "_closing", False))
+        try:
+            self.root.after(0, lambda h=heard: self._listen_done(h))
+        except Exception:
+            self._listening = False
 
     def _listen_done(self, heard: str | None) -> None:
         self._listening = False
@@ -1902,29 +1967,56 @@ class BattleBuddyApp:
     def _tick(self) -> None:
         if getattr(self, "_closing", False):
             return
-        hud = getattr(self, "_hud", None)
-        if hud is not None:
+        try:
+            hud = getattr(self, "_hud", None)
+            if hud is not None:
+                try:
+                    hud._drain_ui_calls()
+                except Exception:
+                    pass
+            self._emit_minute_warns()
             try:
-                hud._drain_ui_calls()
+                fired = self.engine.fire_due()
+            except Exception:
+                fired = []
+            for item in fired:
+                try:
+                    self._on_fire(item)
+                except Exception as exc:
+                    try:
+                        from battlebuddy.session.log import report
+
+                        report("fire", exc)
+                    except Exception:
+                        pass
+            if fired:
+                try:
+                    self._refresh_list()
+                except Exception:
+                    pass
+            else:
+                self._tick_clocks()
+            try:
+                self._maybe_scan_game()
             except Exception:
                 pass
-        self._emit_minute_warns()
-        try:
-            fired = self.engine.fire_due()
-        except Exception:
-            fired = []
-        for item in fired:
-            self._on_fire(item)
-        if fired:
-            self._refresh_list()
-        else:
-            self._tick_clocks()
-        self._maybe_scan_game()
-        self._maybe_unsolicited_miss()
-        try:
-            self._tick_job = self.root.after(_POLL_MS, self._tick)
-        except Exception:
-            return
+            try:
+                self._maybe_unsolicited_miss()
+            except Exception:
+                pass
+        except Exception as exc:
+            try:
+                from battlebuddy.session.log import report
+
+                report("tick", exc)
+            except Exception:
+                pass
+        finally:
+            if not getattr(self, "_closing", False):
+                try:
+                    self._tick_job = self.root.after(_POLL_MS, self._tick)
+                except Exception:
+                    return
 
     def _read_status(self, text: str) -> None:
         """Read This feedback. Reminder FIRE status stays on its own label."""
@@ -1984,7 +2076,7 @@ class BattleBuddyApp:
         try:
             self.root.after(0, self._stop_talking)
         except Exception:
-            self._stop_talking()
+            stop_speaking()
 
     def _stop_talking(self) -> None:
         """Kill any local TTS and undim an active box. Safe when idle."""
@@ -1997,6 +2089,13 @@ class BattleBuddyApp:
         except Exception:
             pass
         stop_speaking()
+        if self._listening:
+            self._listening = False
+            if self.speak_btn is not None:
+                try:
+                    self.speak_btn.config(state="normal", text="SPEAK")
+                except Exception:
+                    pass
 
     def _scan_now(self) -> None:
         """Immediate rescan. Ignores the 5s poll throttle. Fire stays live."""
@@ -2165,7 +2264,10 @@ class BattleBuddyApp:
             return
         now = datetime.now(timezone.utc)
         for label, due_at in self._clocks.values():
-            text = format_countdown(remaining_seconds(due_at, now))
+            try:
+                text = format_countdown(remaining_seconds(due_at, now))
+            except Exception:
+                text = "??:??"
             try:
                 if str(label.cget("text")) != text:
                     label.config(text=text)
@@ -2173,7 +2275,10 @@ class BattleBuddyApp:
                 continue
 
     def _on_fire(self, reminder: Reminder) -> None:
-        sys.stdout.write(fire_banner(reminder.text) + "\n")
+        try:
+            sys.stdout.write(fire_banner(reminder.text) + "\n")
+        except Exception:
+            sys.stdout.write("FIRE\n")
         sys.stdout.write("\a")
         sys.stdout.flush()
         speak_async(f"Battle Buddy. Fire. {reminder.text}")
@@ -2250,6 +2355,36 @@ class BattleBuddyApp:
             self.root.geometry(spec)
         except Exception:
             self.root.geometry(_DEFAULT_GEOMETRY)
+            return
+        self._clamp_window_on_screen()
+
+    def _clamp_window_on_screen(self) -> None:
+        """Pull a restored window back onto a live monitor after a layout change."""
+        try:
+            from battlebuddy.ui.overlay_model import clamp_origin, monitor_at, primary_of
+            from battlebuddy.ui.overlay_win import list_monitors
+
+            self.root.update_idletasks()
+            parsed = parse_tk_geometry(str(self.root.geometry()))
+            if parsed is None or "x" not in parsed or "y" not in parsed:
+                return
+            monitors = list_monitors(self.root)
+            if not monitors:
+                return
+            x = int(parsed["x"])
+            y = int(parsed["y"])
+            width = int(parsed["width"])
+            height = int(parsed["height"])
+            monitor = monitor_at(x, y, monitors) or monitor_at(
+                x + min(width, 48), y + min(height, 48), monitors
+            )
+            if monitor is None:
+                monitor = primary_of(monitors)
+            cx, cy = clamp_origin(x, y, width, height, monitor)
+            if (cx, cy) != (x, y):
+                self.root.geometry(f"{width}x{height}+{cx}+{cy}")
+        except Exception:
+            return
 
     def _remember_window(self) -> None:
         root = getattr(self, "root", None)
@@ -2377,14 +2512,23 @@ def raise_for_fire(root: object) -> None:
 def spawn_fire_splash(text: str) -> None:
     """Separate topmost FIRE window. Used when the main UI stays minimized."""
     try:
-        subprocess.Popen(
-            [sys.executable, "-m", "battlebuddy.ui.app", "--fire", text],
-            cwd=str(_repo_root()),
-            env=os.environ.copy(),
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        if getattr(sys, "frozen", False):
+            argv = [sys.executable, "--fire", text]
+            cwd = str(os.path.dirname(os.path.abspath(sys.executable)))
+        else:
+            argv = [sys.executable, "-m", "battlebuddy.ui.app", "--fire", text]
+            cwd = str(_repo_root())
+        kwargs: dict[str, object] = {
+            "cwd": cwd,
+            "env": os.environ.copy(),
+            "start_new_session": True,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            kwargs["creationflags"] = flags
+        subprocess.Popen(argv, **kwargs)  # type: ignore[arg-type]
     except OSError:
         return
 

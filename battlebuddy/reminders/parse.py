@@ -128,7 +128,7 @@ _LIST = re.compile(
     r"^\s*(?:list(?:\s+my)?(?:\s+reminders)?|ls|show(?:\s+my)?\s+reminders)\s*$",
     re.IGNORECASE,
 )
-_CLEAR_ALL = re.compile(r"^\s*clear\s+all\s*$", re.IGNORECASE)
+_CLEAR_ALL = re.compile(r"^\s*clear\s+all(?:\s+reminders?)?\s*$", re.IGNORECASE)
 _SNOOZE = re.compile(
     rf"^\s*snooze\s+(?P<query>.+?)\s+(?:for\s+)?{_DELAY}\s*$",
     re.IGNORECASE,

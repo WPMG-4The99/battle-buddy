@@ -19,3 +19,13 @@ class ListenOnceTest(unittest.TestCase):
 
     def test_available_is_boolean(self) -> None:
         self.assertIn(stt_available(), (True, False))
+
+    def test_windows_source_does_not_fall_through_to_sphinx(self) -> None:
+        from pathlib import Path
+
+        from battlebuddy.voice import stt
+
+        text = Path(stt.__file__).read_text(encoding="utf-8")
+        listen = text.split("def listen_once")[1].split("def ")[0]
+        self.assertIn("Do not fall through to Sphinx", listen)
+        self.assertIn("return _listen_windows", listen)

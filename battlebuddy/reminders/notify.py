@@ -7,16 +7,14 @@ import sys
 from battlebuddy.reminders.engine import Reminder
 from battlebuddy.voice.tts import speak
 
-_BANNER = """
-========================================
-  FIRE
-  {text}
-========================================
-""".strip()
-
-
 def fire_banner(text: str) -> str:
-    return _BANNER.format(text=text)
+    body = "" if text is None else str(text)
+    return (
+        "========================================\n"
+        "  FIRE\n"
+        f"  {body}\n"
+        "========================================"
+    )
 
 
 def announce(reminder: Reminder) -> None:

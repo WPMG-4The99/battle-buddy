@@ -24,7 +24,10 @@ def should_minute_warn(remaining_seconds: int, already_warned: bool) -> bool:
 def remaining_until(due_at: str, now: datetime | None = None) -> int:
     """Whole seconds left until due. Floor at 0. Same math as the UI clock."""
     moment = now if now is not None else datetime.now(timezone.utc)
-    due = datetime.fromisoformat(due_at)
+    try:
+        due = datetime.fromisoformat(due_at)
+    except (TypeError, ValueError):
+        return 0
     if due.tzinfo is None:
         due = due.replace(tzinfo=timezone.utc)
     else:

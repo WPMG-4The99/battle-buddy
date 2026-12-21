@@ -20,6 +20,8 @@ class WindowsPackagingTest(unittest.TestCase):
         self.assertTrue(entry.is_file())
         text = entry.read_text(encoding="utf-8")
         self.assertIn("python -m battlebuddy ui", text)
+        self.assertIn("--fire", text)
+        self.assertIn("run_fire_splash", text)
         self.assertEqual(main.__module__, "battlebuddy.win_entry")
         self.assertEqual(run_ui.__module__, "battlebuddy.ui.app")
 

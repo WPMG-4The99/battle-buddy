@@ -128,8 +128,28 @@ class KnowledgeCatalog:
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            return self._open()
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:
+            from battlebuddy.memory.store import quarantine_file
+
+            quarantine_file(self.path)
+            wal = Path(str(self.path) + "-wal")
+            shm = Path(str(self.path) + "-shm")
+            for extra in (wal, shm):
+                try:
+                    extra.unlink()
+                except OSError:
+                    pass
+            return self._open()
+
+    def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=5)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS games (
@@ -230,18 +250,26 @@ class KnowledgeCatalog:
         return _game_from_row(row)
 
     def list_games(self) -> list[SeenGame]:
-        conn = self._connect()
+        try:
+            conn = self._connect()
+        except sqlite3.Error:
+            return []
         try:
             rows = conn.execute(
                 "SELECT slug, name, first_seen_at, last_seen_at, source "
                 "FROM games ORDER BY last_seen_at DESC, name COLLATE NOCASE"
             ).fetchall()
+        except sqlite3.Error:
+            return []
         finally:
             conn.close()
         return [item for item in (_game_from_row(row) for row in rows) if item is not None]
 
     def last_game(self) -> str | None:
-        games = self.list_games()
+        try:
+            games = self.list_games()
+        except sqlite3.Error:
+            return None
         if not games:
             return None
         return games[0].name
