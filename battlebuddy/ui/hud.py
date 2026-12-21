@@ -556,7 +556,7 @@ class HudOverlay:
     def _publish(self) -> None:
         self._tray_state.update(
             visible=self._shown,
-            click_through=bool(self.prefs.click_through),
+            click_through=click_through_applies(self.prefs.opacity, self.prefs.click_through),
             click_enabled=self.prefs.opacity < 50,
         )
         tray = self._tray
@@ -590,17 +590,22 @@ class HudOverlay:
     def _poll(self) -> None:
         if self._dead:
             return
-        self._drain_ui_calls()
-        self._drain()
-        if self._shown:
-            try:
-                self.refresh()
-            except Exception:
-                pass
         try:
-            self.root.after(_POLL_MS, self._poll)  # type: ignore[attr-defined]
+            self._drain_ui_calls()
+            self._drain()
+            if self._shown:
+                try:
+                    self.refresh()
+                except Exception:
+                    pass
         except Exception:
-            return
+            pass
+        finally:
+            if not self._dead:
+                try:
+                    self.root.after(_POLL_MS, self._poll)  # type: ignore[attr-defined]
+                except Exception:
+                    return
 
     def _drain(self) -> None:
         while True:

@@ -59,11 +59,9 @@ def listen_once(
     if allow is not None and not allow():
         return None
     if _SYSTEM == "Windows":
-        heard = _listen_windows(timeout_seconds, allow)
-        if heard:
-            return heard
-        if allow is not None and not allow():
-            return None
+        # Windows Speech is the local path. Do not fall through to Sphinx
+        # after a miss — that second listen looks like a hung mic.
+        return _listen_windows(timeout_seconds, allow)
     return _listen_sphinx(timeout_seconds, allow)
 
 

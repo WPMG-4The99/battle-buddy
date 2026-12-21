@@ -647,7 +647,6 @@ class SnapAsk:
         # Shutdown already set _closed on the Tk thread. after(0) would fire
         # after the root is gone and leak an "invalid command name" error.
         if self._closed:
-            self._close_listen_banner()
             return
         root = self._root
         if root is not None:

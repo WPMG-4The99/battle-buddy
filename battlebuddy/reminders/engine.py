@@ -61,7 +61,9 @@ class Reminder:
             return None
         if not reminder_id or not text:
             return None
-        status = str(raw.get("status") or STATUS_PENDING)
+        status = str(raw.get("status") or STATUS_PENDING).strip().lower()
+        if status not in {STATUS_PENDING, STATUS_FIRED, STATUS_CANCELLED}:
+            status = STATUS_PENDING
         fired_at = raw.get("fired_at")
         kind = str(raw.get("kind") or KIND_ONESHOT).strip() or KIND_ONESHOT
         return cls(
@@ -80,8 +82,16 @@ class Reminder:
     def is_due(self, now: datetime | None = None) -> bool:
         if self.status != STATUS_PENDING:
             return False
+        try:
+            due = self.due_datetime()
+        except (TypeError, ValueError):
+            return False
         moment = now if now is not None else _utc_now()
-        return self.due_datetime() <= moment
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        else:
+            moment = moment.astimezone(timezone.utc)
+        return due <= moment
 
 
 class ReminderEngine:
@@ -89,7 +99,11 @@ class ReminderEngine:
         self.store = store if store is not None else MemoryStore()
 
     def load(self) -> list[Reminder]:
-        blob = self.store.load()
+        with self.store.exclusive():
+            return self._load_unlocked()
+
+    def _load_unlocked(self) -> list[Reminder]:
+        blob = self.store._load_unlocked()
         out: list[Reminder] = []
         for item in blob.get("reminders", []):
             if not isinstance(item, dict):
@@ -101,6 +115,14 @@ class ReminderEngine:
 
     def _persist(self, reminders: list[Reminder]) -> None:
         self.store.save({"reminders": [item.to_dict() for item in reminders]})
+
+    def _new_id(self, reminders: list[Reminder]) -> str:
+        taken = {item.id for item in reminders}
+        for _ in range(8):
+            candidate = uuid.uuid4().hex
+            if candidate not in taken:
+                return candidate
+        return uuid.uuid4().hex
 
     def schedule(
         self,
@@ -116,30 +138,34 @@ class ReminderEngine:
         if delay_seconds < 1:
             raise ValueError("Delay must be at least 1 second.")
         moment = now if now is not None else _utc_now()
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
         due = moment + timedelta(seconds=delay_seconds)
-        reminder = Reminder(
-            id=uuid.uuid4().hex[:8],
-            text=clean,
-            due_at=due.isoformat(),
-            created_at=moment.isoformat(),
-            status=STATUS_PENDING,
-            kind=kind if kind else KIND_ONESHOT,
-        )
-        reminders = self.load()
-        reminders.append(reminder)
-        self._persist(reminders)
-        return reminder
+        with self.store.exclusive():
+            reminders = self._load_unlocked()
+            reminder = Reminder(
+                id=self._new_id(reminders),
+                text=clean,
+                due_at=due.isoformat(),
+                created_at=moment.isoformat(),
+                status=STATUS_PENDING,
+                kind=kind if kind else KIND_ONESHOT,
+            )
+            reminders.append(reminder)
+            self._persist(reminders)
+            return reminder
 
     def list_all(self) -> list[Reminder]:
         return self.load()
 
     def cancel(self, query: str) -> Reminder | None:
-        reminders = self.load()
-        target = self._match(reminders, query, statuses={STATUS_PENDING})
-        if target is None:
-            return None
-        target.status = STATUS_CANCELLED
-        self._persist(reminders)
+        with self.store.exclusive():
+            reminders = self._load_unlocked()
+            target = self._match(reminders, query, statuses={STATUS_PENDING})
+            if target is None:
+                return None
+            target.status = STATUS_CANCELLED
+            self._persist(reminders)
         from battlebuddy.reminders.hygiene import note_hygiene_gone
 
         note_hygiene_gone(self, target)
@@ -148,35 +174,37 @@ class ReminderEngine:
     def snooze(self, query: str, delay_seconds: int) -> Reminder | None:
         if delay_seconds < 1:
             raise ValueError("Delay must be at least 1 second.")
-        reminders = self.load()
-        target = self._match(
-            reminders,
-            query,
-            statuses={STATUS_PENDING, STATUS_FIRED},
-        )
-        if target is None:
-            return None
-        now = _utc_now()
-        target.due_at = (now + timedelta(seconds=delay_seconds)).isoformat()
-        target.status = STATUS_PENDING
-        target.fired_at = None
-        self._persist(reminders)
-        return target
-
-    def clear(self, query: str) -> Reminder | None:
-        """Delete the first match. Pending first, then fired."""
-        reminders = self.load()
-        target = self._match(reminders, query, statuses={STATUS_PENDING})
-        if target is None:
+        with self.store.exclusive():
+            reminders = self._load_unlocked()
             target = self._match(
                 reminders,
                 query,
-                statuses={STATUS_FIRED, STATUS_CANCELLED},
+                statuses={STATUS_PENDING, STATUS_FIRED},
             )
-        if target is None:
-            return None
-        remaining = [item for item in reminders if item.id != target.id]
-        self._persist(remaining)
+            if target is None:
+                return None
+            now = _utc_now()
+            target.due_at = (now + timedelta(seconds=delay_seconds)).isoformat()
+            target.status = STATUS_PENDING
+            target.fired_at = None
+            self._persist(reminders)
+            return target
+
+    def clear(self, query: str) -> Reminder | None:
+        """Delete the first match. Pending first, then fired."""
+        with self.store.exclusive():
+            reminders = self._load_unlocked()
+            target = self._match(reminders, query, statuses={STATUS_PENDING})
+            if target is None:
+                target = self._match(
+                    reminders,
+                    query,
+                    statuses={STATUS_FIRED, STATUS_CANCELLED},
+                )
+            if target is None:
+                return None
+            remaining = [item for item in reminders if item.id != target.id]
+            self._persist(remaining)
         from battlebuddy.reminders.hygiene import note_hygiene_gone
 
         note_hygiene_gone(self, target)
@@ -184,9 +212,10 @@ class ReminderEngine:
 
     def clear_all(self) -> int:
         """Wipe every reminder on disk. Returns how many were removed."""
-        reminders = self.load()
-        count = len(reminders)
-        self._persist([])
+        with self.store.exclusive():
+            reminders = self._load_unlocked()
+            count = len(reminders)
+            self._persist([])
         from battlebuddy.reminders.hygiene import clear_loop_state
 
         clear_loop_state(self)
@@ -194,15 +223,20 @@ class ReminderEngine:
 
     def fire_due(self, now: datetime | None = None) -> list[Reminder]:
         moment = now if now is not None else _utc_now()
-        reminders = self.load()
-        fired: list[Reminder] = []
-        for reminder in reminders:
-            if reminder.is_due(moment):
-                reminder.status = STATUS_FIRED
-                reminder.fired_at = moment.isoformat()
-                fired.append(reminder)
-        if fired:
-            self._persist(reminders)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        else:
+            moment = moment.astimezone(timezone.utc)
+        with self.store.exclusive():
+            reminders = self._load_unlocked()
+            fired: list[Reminder] = []
+            for reminder in reminders:
+                if reminder.is_due(moment):
+                    reminder.status = STATUS_FIRED
+                    reminder.fired_at = moment.isoformat()
+                    fired.append(reminder)
+            if fired:
+                self._persist(reminders)
         from battlebuddy.reminders.hygiene import chain_after_fire
 
         chain_after_fire(self, fired, moment)

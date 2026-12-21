@@ -113,8 +113,12 @@ class OverlayHotkey:
         msg = wintypes.MSG()
         while not self._stop.is_set():
             result = int(user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
-            if result in {0, -1}:
+            if result == 0:
                 break
+            if result == -1:
+                if self._stop.wait(0.05):
+                    break
+                continue
             if int(msg.message) == WM_HOTKEY and int(msg.wParam) == OVERLAY_HOTKEY_ID:
                 try:
                     self._on_fire()

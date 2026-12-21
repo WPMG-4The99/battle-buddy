@@ -113,6 +113,8 @@ class HotkeyListener:
             wintypes.LPARAM,
         ]
         user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)  # type: ignore[attr-defined]
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
 
     def _loop(self) -> None:
         try:
@@ -181,8 +183,13 @@ class HotkeyListener:
                 if self._stop.wait(0.05):
                     break
                 continue
-            if result == 0 or result == -1:
+            if result == 0:
                 break
+            if result == -1:
+                sys.stderr.write("battlebuddy hotkey: GetMessage failed. Retrying.\n")
+                if self._stop.wait(0.05):
+                    break
+                continue
             if (
                 not hooked_only
                 and int(msg.message) == WM_HOTKEY
@@ -255,6 +262,8 @@ class HotkeyListener:
             module,
             0,
         )
+        if not self._hook:
+            sys.stderr.write("battlebuddy hotkey: Esc hook did not install.\n")
 
     def _remove_hook(self, user32: object) -> None:
         if not self._hook:

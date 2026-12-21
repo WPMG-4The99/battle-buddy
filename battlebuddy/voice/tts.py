@@ -105,8 +105,8 @@ def _speak_argv(
     hide: bool,
 ) -> bool:
     kwargs: dict[str, object] = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
     }
     if hide and sys.platform == "win32":
         kwargs.update(hidden_console_run_kwargs())
@@ -195,8 +195,8 @@ def _speak_windows(
         return False
     kwargs: dict[str, object] = {
         "stdin": subprocess.PIPE,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
     }
     if sys.platform == "win32":
         kwargs.update(hidden_console_run_kwargs())

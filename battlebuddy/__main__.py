@@ -13,7 +13,7 @@ from battlebuddy.reminders.engine import ReminderEngine
 from battlebuddy.reminders.notify import announce, confirm
 from battlebuddy.reminders.warn import pending_minute_warns
 from battlebuddy.voice.stt import listen_once, stt_available
-from battlebuddy.voice.tick import play_ticks
+from battlebuddy.voice.tick import play_ticks_async
 from battlebuddy.voice.tts import speak, spoken_line
 from battlebuddy.xai.loop import handle_line
 
@@ -52,7 +52,10 @@ Oorah.
 
 
 def _local_stamp(iso: str) -> str:
-    parsed = datetime.fromisoformat(iso)
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "??:??:??"
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone().strftime("%H:%M:%S")
@@ -74,12 +77,18 @@ def _watch(engine: ReminderEngine, reminder_id: str | None) -> int:
                 hits = pending_minute_warns(engine.list_all(), warned)
             except Exception:
                 hits = []
-            for _ in hits:
-                play_ticks()
-            fired = engine.fire_due()
+            if hits:
+                play_ticks_async(len(hits))
+            try:
+                fired = engine.fire_due()
+            except Exception:
+                fired = []
             hit = False
             for item in fired:
-                announce(item)
+                try:
+                    announce(item)
+                except Exception:
+                    pass
                 if reminder_id is not None and item.id == reminder_id:
                     hit = True
             if reminder_id is not None and hit:

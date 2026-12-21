@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from battlebuddy.memory.store import atomic_write_text, quarantine_file
 from battlebuddy.reminders.engine import (
     KIND_HYGIENE,
     STATUS_CANCELLED,
@@ -74,23 +75,39 @@ def hygiene_path(engine: ReminderEngine) -> Path:
 def load_state(engine: ReminderEngine) -> HygieneState:
     path = hygiene_path(engine)
     if not path.is_file():
-        return HygieneState()
+        return _recover_from_pending(engine, HygieneState())
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return HygieneState()
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        quarantine_file(path)
+        return _recover_from_pending(engine, HygieneState())
     if not isinstance(raw, dict):
-        return HygieneState()
-    return HygieneState.from_dict(raw)
+        quarantine_file(path)
+        return _recover_from_pending(engine, HygieneState())
+    return _recover_from_pending(engine, HygieneState.from_dict(raw))
+
+
+def _recover_from_pending(engine: ReminderEngine, state: HygieneState) -> HygieneState:
+    """If a hygiene row is still pending, keep the loop live after a bad file."""
+    pending = [
+        item
+        for item in engine.load()
+        if item.kind == KIND_HYGIENE and item.status == STATUS_PENDING
+    ]
+    if not pending:
+        return state
+    live = pending[0]
+    if state.active and state.reminder_id == live.id:
+        return state
+    state.active = True
+    state.reminder_id = live.id
+    return state
 
 
 def save_state(engine: ReminderEngine, state: HygieneState) -> None:
     path = hygiene_path(engine)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(state.to_dict(), indent=2, ensure_ascii=False) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, payload)
 
 
 def clear_loop_state(engine: ReminderEngine) -> None:
@@ -106,15 +123,16 @@ def is_active(engine: ReminderEngine) -> bool:
 
 
 def _cancel_pending_hygiene(engine: ReminderEngine) -> int:
-    reminders = engine.load()
-    count = 0
-    for item in reminders:
-        if item.kind == KIND_HYGIENE and item.status == STATUS_PENDING:
-            item.status = STATUS_CANCELLED
-            count += 1
-    if count:
-        engine._persist(reminders)
-    return count
+    with engine.store.exclusive():
+        reminders = engine._load_unlocked()
+        count = 0
+        for item in reminders:
+            if item.kind == KIND_HYGIENE and item.status == STATUS_PENDING:
+                item.status = STATUS_CANCELLED
+                count += 1
+        if count:
+            engine._persist(reminders)
+        return count
 
 
 def start_loop(engine: ReminderEngine, now: datetime | None = None) -> Reminder:

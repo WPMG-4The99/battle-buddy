@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from battlebuddy.memory.store import atomic_write_text, quarantine_file
 from battlebuddy.session.tier import session_path
 
 OPACITY_MIN = 10
@@ -300,18 +301,19 @@ def _session_blob(home: Path | None) -> dict:
         return {}
     try:
         blob = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        quarantine_file(path)
         return {}
-    return blob if isinstance(blob, dict) else {}
+    if not isinstance(blob, dict):
+        quarantine_file(path)
+        return {}
+    return blob
 
 
 def _write_session(blob: dict, home: Path | None) -> None:
     path = session_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(blob, indent=2) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, payload)
 
 
 def _parse_positions(raw: object) -> dict[str, tuple[int, int]]:

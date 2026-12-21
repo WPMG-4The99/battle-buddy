@@ -37,7 +37,7 @@ The `Tests` workflow (`.github/workflows/tests.yml`) runs on every pull request 
 
 ## Known skipped tests
 
-None right now. If a test cannot be made deterministic without changing product code under `battlebuddy/`, mark that one test:
+None right now. Reliability cases live in `tests/test_reliability.py` (corrupt disk, bad due times, FIRE braces, frozen `--fire`). If a test cannot be made deterministic without changing product code under `battlebuddy/`, mark that one test:
 
 ```text
 @unittest.skip("flaky: needs product change, see #<n>")

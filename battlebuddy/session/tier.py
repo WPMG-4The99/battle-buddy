@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from battlebuddy.memory.store import default_home
+from battlebuddy.memory.store import atomic_write_text, default_home, quarantine_file
 
 TIER_HANDHOLD = "handhold"
 TIER_GENTLE = "gentle"
@@ -68,9 +68,11 @@ def load_tier(home: Path | None = None) -> str:
         return DEFAULT_TIER
     try:
         blob = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        quarantine_file(path)
         return DEFAULT_TIER
     if not isinstance(blob, dict):
+        quarantine_file(path)
         return DEFAULT_TIER
     found = normalize_tier(str(blob.get("tier") or ""))
     return found if found else DEFAULT_TIER
@@ -82,18 +84,19 @@ def _session_blob(home: Path | None = None) -> dict:
         return {}
     try:
         blob = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        quarantine_file(path)
         return {}
-    return blob if isinstance(blob, dict) else {}
+    if not isinstance(blob, dict):
+        quarantine_file(path)
+        return {}
+    return blob
 
 
 def _write_session(blob: dict, home: Path | None = None) -> None:
     path = session_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(blob, indent=2) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, payload)
 
 
 def save_tier(tier: str, home: Path | None = None) -> str:

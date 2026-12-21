@@ -68,6 +68,13 @@ def _run_war_room(command_line: str) -> ActionResult | None:
     parsed = parse_war_room_line(command_line)
     if parsed is None:
         return None
+    try:
+        return _run_war_room_catalog(parsed)
+    except Exception:
+        return _war_room_result(False, "War Room catalog is busy or damaged.")
+
+
+def _run_war_room_catalog(parsed: object) -> ActionResult | None:
     catalog = KnowledgeCatalog()
     if parsed.game:
         resolved = resolve_roster(parsed.game)
